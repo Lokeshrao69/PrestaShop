@@ -1,0 +1,155 @@
+# Temporary, only on a test branch of the fork. Never part of a pull request.
+# Starts a PrestaShop test shop the way the project's own CI does and checks the language dropdowns.
+name: Language dropdown check
+
+on:
+  push:
+    branches: [check-language-dropdown]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The test class next to the one this change will add, to prove that a single class can be run.
+  helper-tests:
+    name: Helper tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: mbstring, intl, gd, xml, dom, json, fileinfo, curl, zip, iconv
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Setup MySQL
+        uses: shogo82148/actions-setup-mysql@v1
+        with:
+          mysql-version: '8.0'
+          root-password: 'password'
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - uses: actions/checkout@v5
+      - name: PrestaShop configuration
+        run: |
+          cp .github/workflows/phpunit/parameters.yml app/config/parameters.yml
+          cp .github/workflows/phpunit/parameters.php app/config/parameters.php
+      - name: Composer install
+        run: COMPOSER_PROCESS_TIMEOUT=600 composer install --ansi --prefer-dist --no-interaction --no-progress
+      - name: Build all assets
+        run: make assets
+      - name: Create the test database
+        run: composer create-test-db --timeout=0
+      - name: Run the helper tests
+        run: php -d date.timezone=UTC -d memory_limit=-1 ./vendor/phpunit/phpunit/phpunit -c tests/Integration/phpunit.xml --testdox tests/Integration/Classes/Helper
+        env:
+          SYMFONY_DEPRECATIONS_HELPER: disabled
+
+  # Which way of making the change works in all three engines? Uses the stand-in shop, so PrestaShop's
+  # own files stay untouched. "templates" was the first plan and is expected to fail one check.
+  candidates:
+    name: Candidates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT: ${{ github.workspace }}/../playwright/node_modules/playwright
+    steps:
+      - uses: actions/checkout@v5
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Install the three browsers
+        run: |
+          mkdir -p ../playwright && cd ../playwright && npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.65.2
+          npx playwright install --with-deps chromium firefox webkit
+      - name: Unchanged code
+        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8701 none
+      - name: Only js/admin.js changed
+        if: success() || failure()
+        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8702 script
+      - name: Links in the templates changed (for comparison)
+        if: success() || failure()
+        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8703 templates || true
+
+  browsers:
+    name: Browsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      URL_BO: http://localhost:8001/admin-dev/
+      OUT: ${{ github.workspace }}/var/language-check
+      PLAYWRIGHT: ${{ github.workspace }}/../playwright/node_modules/playwright
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start a test shop
+        timeout-minutes: 15
+        uses: ./.github/actions/setup-env
+        with:
+          PHP_VERSION: '8.1'
+          ENABLE_SSL: 'false'
+          INSTALL_AUTO: 'true'
+          DEV_MODE: 'false'
+          DB_SERVER: 'mysql'
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+
+      # The same version as tests/UI/package-lock.json
+      - name: Install the three browsers
+        run: |
+          mkdir -p ../playwright && cd ../playwright && npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1.65.2
+          npx playwright install --with-deps chromium firefox webkit
+
+      # Page addresses without tokens, as tests/UI/README.md advises for its link checker.
+      # The old merchandise returns page is the only core page with a one-line options field.
+      - name: Settings of the test shop
+        run: |
+          echo 'SetEnv _TOKEN_ disabled' >> .htaccess
+          console() { docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 bin/console --env=prod "$@"; }
+          console prestashop:config set PS_BO_ALLOW_EMPLOYEE_FORM_LANG --value 1
+          console prestashop:feature-flag disable merchandise_return
+
+      # The login is the one the project's own docker setup creates for this throwaway shop.
+      - name: One language, one browser
+        run: |
+          export BO_EMAIL="$(docker compose exec -T prestashop-git printenv ADMIN_MAIL)"
+          export BO_PASSWORD="$(docker compose exec -T prestashop-git printenv ADMIN_PASSWD)"
+          BROWSERS=chromium timeout 300 node .language-check/check.js before single
+
+      - name: Add two languages
+        if: success() || failure()
+        run: docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 .language-check/prepare-shop.php
+
+      - name: Three languages, three browsers
+        if: success() || failure()
+        run: |
+          export BO_EMAIL="$(docker compose exec -T prestashop-git printenv ADMIN_MAIL)"
+          export BO_PASSWORD="$(docker compose exec -T prestashop-git printenv ADMIN_PASSWD)"
+          timeout 900 node .language-check/check.js before
+
+      - name: What the shop logged
+        if: failure()
+        run: |
+          docker compose logs --tail 60 prestashop-git || true
+          tail -n 40 var/logs/*.log || true
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: language-check
+          path: var/language-check
+          if-no-files-found: ignore
