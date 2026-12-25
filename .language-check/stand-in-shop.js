@@ -25,6 +25,9 @@ const [cartRule] = links('controllers/cart_rules/informations.tpl');
 const moduleLink = '<a href="javascript:hideOtherLanguage({$language.id_lang});" tabindex="-1">';
 if (form.length !== 2 || options.length !== 2 || !store || !cartRule) throw new Error('The six links were not found.');
 
+// The real cart rule page does this too, in controllers/cart_rules/form.js.
+const CANCEL_ENTER = "<script>$(window).on('keydown', event => { if (event.keyCode == 13) { event.preventDefault(); return false; } });</script>";
+
 const TOKEN = 'token=stand-in';
 const groups = {};
 let nextGroup = 4;
@@ -59,6 +62,7 @@ function page(controller, query) {
 ${remembers ? `var languages = ${JSON.stringify(LANGUAGES.map(([id, iso, name]) => ({id_lang: id, iso_code: iso, name})))}, allowEmployeeFormLang = 1;` : ''}
 var changeFormLanguageUrl = '/admin-dev/remember';</script>
 ${SCRIPTS.map(file => `<script src="/${file}"></script>`).join('\n')}
+${controller === 'AdminCartRules' ? CANCEL_ENTER : ''}
 <form method="post" action="/admin-dev/save">${fields[controller](query)}
 <button type="submit" name="submitAddgroup" value="1">Save</button></form>`;
 }

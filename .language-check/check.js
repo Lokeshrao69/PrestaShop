@@ -36,8 +36,9 @@ const PAGES = [
     {from: 'helpers/form, textarea', field: 'note_'},
     {from: 'controllers/stores', field: 'hours[1][', end: ']'},
   ]},
+  // This page cancels the Enter key everywhere (cart_rules/form.js), so its menu only opens with the mouse.
   {name: 'Cart rule', path: 'index.php?controller=AdminCartRules&addcart_rule', places: [
-    {from: 'controllers/cart_rules', field: 'name_'},
+    {from: 'controllers/cart_rules', field: 'name_', ignoresEnter: true},
   ]},
   // This template shows its dropdown even when there is only one language.
   {name: 'Customer service', path: 'index.php?controller=AdminCustomerThreads', always: true, places: [
@@ -184,8 +185,18 @@ async function checkPlace(page, place, works, remembers, note) {
   const tour = works
     ? [...others, start].map(to => [to, 'mouse']).concat([[others[0], 'keyboard'], [start, 'keyboard']])
     : [[others[0], 'mouse'], [others[0], 'keyboard']];
-  for (const [to, how] of tour) {
+  for (const [to, how] of tour.filter(step => step[1] === 'mouse' || !place.ignoresEnter)) {
     note(place.from, `${how}, language ${to}${works ? '' : ', stays blocked'}`, await pick(page, place, to, how, works, remembers));
+  }
+  if (place.ignoresEnter) {
+    await blockOf(page, place, start).locator('button.dropdown-toggle').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    const after = await look(page);
+    note(place.from, 'keyboard: this page ignores the Enter key, as before', [
+      ...(after.openMenus ? ['the menu opened, which is new'] : []),
+      ...(after.visible.join() === start ? [] : [`shows language ${after.visible.join('+') || '-'} instead of ${start}`]),
+    ]);
   }
 }
 
