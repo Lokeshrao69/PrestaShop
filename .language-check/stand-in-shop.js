@@ -25,6 +25,7 @@ const [cartRule] = links('controllers/cart_rules/informations.tpl');
 const moduleLink = '<a href="javascript:hideOtherLanguage({$language.id_lang});" tabindex="-1">';
 if (form.length !== 2 || options.length !== 2 || !store || !cartRule) throw new Error('The six links were not found.');
 
+const TOKEN = 'token=stand-in';
 const groups = {};
 let nextGroup = 4;
 
@@ -81,7 +82,8 @@ http.createServer(async (request, response) => {
     }
     const escape = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
     groups[nextGroup] = Object.fromEntries(LANGUAGES.map(([id]) => [id, escape(data.get(`name_${id}`) || '')]));
-    return send(302, {location: `/admin-dev/index.php?controller=AdminGroups&id_group=${nextGroup++}&conf=3`});
+    nextGroup += 1;
+    return send(302, {location: `/admin-dev/index.php?controller=AdminGroups&conf=3&${TOKEN}`});
   }
   if (SCRIPTS.includes(url.pathname.slice(1))) {
     return send(200, {'content-type': 'text/javascript; charset=utf-8'}, fs.readFileSync(path.join(ROOT, url.pathname.slice(1))));
@@ -91,6 +93,13 @@ http.createServer(async (request, response) => {
   }
   current = Number((/form_language=(\d+)/.exec(request.headers.cookie || '') || [])[1] || 1);
   const controller = url.searchParams.get('controller');
+  if (controller && !request.url.includes(TOKEN)) {
+    return html(`<!doctype html><title>Invalid token</title><div id="security-compromised-page"><a class="btn-outline-danger" href="${request.url.replace(/&/g, '&amp;')}&amp;${TOKEN}">Yes</a></div>`);
+  }
+  if (url.searchParams.has('conf')) {
+    const row = id => `<tr><td>${id}</td><td>${groups[id][1]}</td><td><a href="index.php?controller=AdminGroups&amp;updategroup&amp;id_group=${id}&amp;${TOKEN}">Edit</a></td></tr>`;
+    return html(`<!doctype html><title>Groups</title><table>${Object.keys(groups).map(row).join('')}</table>`);
+  }
   if (fields[controller]) return html(page(controller, url.searchParams));
   return html('<!doctype html><title>Home</title>');
 }).listen(PORT, '127.0.0.1', () => console.log(`stand-in shop on port ${PORT}`));

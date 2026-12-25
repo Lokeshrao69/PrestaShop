@@ -114,14 +114,16 @@ jobs:
           npm install --no-audit --no-fund playwright@1.65.2
           npx playwright install --with-deps chromium firefox webkit
 
-      # Page addresses without tokens, as tests/UI/README.md advises for its link checker.
       # The old merchandise returns page is the only core page with a one-line options field.
       - name: Settings of the test shop
         run: |
-          echo 'SetEnv _TOKEN_ disabled' >> .htaccess
           console() { docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 bin/console --env=prod "$@"; }
           console prestashop:config set PS_BO_ALLOW_EMPLOYEE_FORM_LANG --value 1
           console prestashop:feature-flag disable merchandise_return
+
+      # A new shop already has English and French.
+      - name: Only one language
+        run: docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 .language-check/prepare-shop.php en
 
       # The login is the one the project's own docker setup creates for this throwaway shop.
       - name: One language, one browser
@@ -130,9 +132,9 @@ jobs:
           export BO_PASSWORD="$(docker compose exec -T prestashop-git printenv ADMIN_PASSWD)"
           BROWSERS=chromium timeout 300 node .language-check/check.js before single
 
-      - name: Add two languages
+      - name: Three languages
         if: success() || failure()
-        run: docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 .language-check/prepare-shop.php
+        run: docker compose exec -T -u www-data prestashop-git php -d memory_limit=-1 .language-check/prepare-shop.php en fr el
 
       - name: Three languages, three browsers
         if: success() || failure()

@@ -52,7 +52,6 @@ const PAGES = [
     {from: 'the module itself', field: 'BANNER_IMG_'},
   ]},
 ];
-const GROUP = PAGES[0];
 
 // The policy proposed in PrestaShop pull request #42442, enforced.
 const policy = nonce => `default-src 'self'; script-src 'self' 'nonce-${nonce}'; `
@@ -63,8 +62,8 @@ async function enforcePolicy(context) {
   await context.route(url => url.href.startsWith(URL_BO), async route => {
     const request = route.request();
     if (request.resourceType() !== 'document' || request.method() !== 'GET') return route.continue();
-    const response = await route.fetch({maxRedirects: 0});
-    if (response.status() !== 200) return route.fulfill({response});
+    const response = await route.fetch({maxRedirects: 0}).catch(() => null);
+    if (!response || response.status() !== 200) return route.continue();
     const nonce = crypto.randomBytes(16).toString('hex');
     const headers = {...response.headers(), 'content-security-policy': policy(nonce)};
     for (const name of ['content-length', 'content-encoding', 'transfer-encoding']) delete headers[name];
@@ -74,8 +73,18 @@ async function enforcePolicy(context) {
   });
 }
 
-async function open(page, where) {
+// The shop protects its addresses with a token. Like a person would, this answers its question
+// "Do you want to display this page?" once, and then keeps the address it is given.
+async function addressOf(page, where) {
   await page.goto(new URL(where, URL_BO).href, {waitUntil: 'load', timeout: 60000});
+  const yes = page.locator('#security-compromised-page a.btn-outline-danger');
+  return await yes.count() ? new URL(await yes.getAttribute('href'), URL_BO).href : page.url();
+}
+
+async function open(page, address, strict) {
+  const response = await page.goto(address, {waitUntil: 'load', timeout: 60000});
+  const applied = (response.headers()['content-security-policy'] || '').includes("'nonce-");
+  if (applied !== strict) throw new Error(strict ? 'The strict policy was not applied' : 'The shop sends a policy of its own');
   // Room to scroll, so a jump to the top of the page can be noticed. Browsers may also shift the page
   // themselves when content is swapped ("scroll anchoring"). That is switched off to keep the two apart.
   await page.evaluate(() => {
@@ -132,9 +141,10 @@ async function pick(page, place, to, how, works, remembers) {
 
   const before = await look(page);
   // The request leaves during the click, so a short wait is enough. The answer may take longer.
-  const sending = remembers && works
-    ? page.waitForRequest(r => (r.postData() || '').includes('language_iso_code'), {timeout: 1500}).catch(() => null)
-    : page.waitForTimeout(300).then(() => null);
+  const sending = page.waitForRequest(
+    r => (r.postData() || '').includes('language_iso_code'),
+    {timeout: remembers && works ? 1500 : 300}
+  ).catch(() => null);
   if (how === 'mouse') await link.click(); else await page.keyboard.press('Enter');
   const request = await sending;
   const response = request && await request.response();
@@ -153,6 +163,7 @@ async function pick(page, place, to, how, works, remembers) {
   const blocked = after.blocked.slice(before.blocked.length).filter(line => line.startsWith('script-src'));
   if (works && blocked.length) problems.push(`the policy blocked: ${blocked.join(', ')}`);
   if (!works && !blocked.length) problems.push('nothing was reported as blocked');
+  if (request && !(works && remembers)) problems.push('the language was remembered, which is new here');
   if (works && remembers) {
     const iso = (await blockOf(page, place, to).locator('button.dropdown-toggle').textContent()).trim();
     const sent = request && new URLSearchParams(request.postData()).get('language_iso_code');
@@ -190,11 +201,12 @@ async function checkSecondForm(page, place, works, remembers, note) {
   await checkPlace(page, {...place, from: 'second form, added later', scope: '#second-form'}, works, remembers, note);
 }
 
-async function checkReload(page, place, note) {
+async function checkReload(page, group, strict, note) {
+  const [place] = group.places;
   const {languages, visible: [start]} = await look(page);
   const to = languages.find(id => id !== start);
   const problems = await pick(page, place, to, 'mouse', true, true);
-  await open(page, GROUP.path);
+  await open(page, group.address, strict);
   const {visible} = await look(page);
   if (visible.join() !== to) problems.push(`after a reload the page starts with ${visible.join() || '-'} instead of ${to}`);
   problems.push(...await pick(page, place, start, 'mouse', true, true));
@@ -216,15 +228,16 @@ async function checkReader(page, place, note) {
   });
   const {languages, visible: [start]} = await look(page);
   const to = languages.find(id => id !== start);
-  const problems = await pick(page, place, to, 'mouse', true, false);
+  const problems = await pick(page, place, to, 'mouse', true, true);
   const read = await page.evaluate(() => window.readByModule);
   if (read.join() !== to) problems.push(`the module read ${JSON.stringify(read)} instead of ${to}`);
   note(place.from, 'a module that reads the link still works', problems);
 }
 
 // Types a different name in every language, saves, and reads the names back from the shop.
-async function checkSave(page, place, note) {
-  await open(page, GROUP.path);
+async function checkSave(page, group, strict, note) {
+  const [place] = group.places;
+  await open(page, group.address, strict);
   const {languages, visible} = await look(page);
   const ids = languages.length ? [visible[0], ...languages.filter(id => id !== visible[0])] : ['1'];
   const words = ['Größe – 漢字', 'Événement ñ', 'Ομάδα Ж'];
@@ -236,11 +249,12 @@ async function checkSave(page, place, note) {
     await page.locator(`[name="name_${id}"]`).fill(names[id]);
   }
   await Promise.all([
-    page.waitForURL(url => /[?&]id_group=\d+/.test(url.search), {timeout: 60000}),
+    page.waitForURL(url => /[?&]conf=3/.test(url.search), {timeout: 60000}),
     page.locator('button[name="submitAddgroup"]').first().click(),
   ]);
-  const group = /[?&]id_group=(\d+)/.exec(page.url())[1];
-  await open(page, `index.php?controller=AdminGroups&updategroup&id_group=${group}`);
+  // Back in the list of groups: open the new one.
+  const edit = page.locator('tr', {hasText: stamp}).locator('a[href*="updategroup"]').first();
+  await open(page, new URL(await edit.getAttribute('href'), page.url()).href, strict);
   for (const id of ids) {
     const got = await page.locator(`[name="name_${id}"]`).inputValue();
     if (got !== names[id]) problems.push(`language ${id} was saved as "${got}" instead of "${names[id]}"`);
@@ -263,6 +277,10 @@ async function checkBrowser(name, results) {
   ]);
   if (await page.locator('#passwd').count()) throw new Error(`${name}: login did not work`);
   const storageState = await login.storageState();
+  const pages = [];
+  for (const entry of PAGES.filter(({name: title}) => !process.env.ONLY || title === process.env.ONLY)) {
+    pages.push({...entry, address: await addressOf(page, entry.path)});
+  }
 
   for (const strict of [false, true]) {
     const mode = strict ? 'strict policy' : 'no policy';
@@ -274,13 +292,14 @@ async function checkBrowser(name, results) {
     context.setDefaultTimeout(10000);
     if (strict) await enforcePolicy(context);
 
-    for (const entry of PAGES.filter(({name: title}) => !process.env.ONLY || title === process.env.ONLY)) {
+    for (const entry of pages) {
+      const isGroup = entry.name === 'Customer group';
       const tab = await context.newPage();
       const errors = [];
       tab.on('pageerror', error => errors.push(String(error.message).split('\n')[0]));
       const note = (place, check, problems) => results.push({browser: `${name} ${browser.version()}`, mode, page: entry.name, place, check, problems});
       try {
-        await open(tab, entry.path);
+        await open(tab, entry.address, strict);
         if (SINGLE) {
           const {languages} = await look(tab);
           const links = await tab.locator('a[href*="hideOtherLanguage"], a[data-hide-other-language]').count();
@@ -294,18 +313,18 @@ async function checkBrowser(name, results) {
             const works = !strict || VARIANT === 'after';
             note(entry.places[0].from, 'choosing the only language changes nothing', await pick(tab, entry.places[0], languages[0], 'mouse', works, false));
           }
-          if (entry === GROUP) await checkSave(tab, entry.places[0], note);
+          if (isGroup) await checkSave(tab, entry, strict, note);
         } else {
           for (const place of entry.places) {
             const works = !strict || VARIANT === 'after';
             await checkPlace(tab, place, works, entry.remembers, note);
           }
-          if (entry === GROUP) {
+          if (isGroup) {
             const works = !strict || VARIANT === 'after';
-            if (works) await checkReload(tab, entry.places[0], note);
+            if (works) await checkReload(tab, entry, strict, note);
             await checkSecondForm(tab, entry.places[0], works, entry.remembers, note);
-            if (works) await checkSave(tab, entry.places[0], note);
-            await open(tab, entry.path);
+            if (works) await checkSave(tab, entry, strict, note);
+            await open(tab, entry.address, strict);
             await checkReader(tab, entry.places[0], note);
           }
         }
