@@ -2,7 +2,9 @@
 // Copies the few PrestaShop files involved to a new folder and applies one candidate for the change there.
 // The PrestaShop folder itself is only read.
 //
-//   node candidate.js <PrestaShop folder> <new folder> none|templates|script|both
+//   node candidate.js <PrestaShop folder> <new folder> none|templates|script|both|change
+//
+// "none" and "change" copy the files as they are: "none" before the change, "change" once js/admin.js has it.
 const fs = require('fs');
 const path = require('path');
 

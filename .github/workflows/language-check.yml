@@ -13,12 +13,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The 9.2.x commit the change is based on
+  BASE: 962457d4628030a0063d573275d1b900dcf36699
+  LINK_TEST: tests/Integration/Classes/Helper/HelperLanguageLinksTest.php
+
 jobs:
-  # The test class next to the one this change will add, to prove that a single class can be run.
-  helper-tests:
-    name: Helper tests
+  link-test:
+    name: Link test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -51,11 +55,55 @@ jobs:
         run: php -d date.timezone=UTC -d memory_limit=-1 ./vendor/phpunit/phpunit/phpunit -c tests/Integration/phpunit.xml --testdox tests/Integration/Classes/Helper
         env:
           SYMFONY_DEPRECATIONS_HELPER: disabled
+      - name: The new test notices mistakes
+        run: python3 .language-check/break-link-test.py
+        env:
+          SYMFONY_DEPRECATIONS_HELPER: disabled
+      # The new test must not disturb the ones that run after it.
+      - name: Run all tests of the legacy classes
+        if: success() || failure()
+        run: php -d date.timezone=UTC -d memory_limit=-1 ./vendor/phpunit/phpunit/phpunit -c tests/Integration/phpunit.xml tests/Integration/Classes
+        env:
+          SYMFONY_DEPRECATIONS_HELPER: disabled
 
-  # Which way of making the change works in all three engines? Uses the stand-in shop, so PrestaShop's
-  # own files stay untouched. "templates" was the first plan and is expected to fail one check.
-  candidates:
-    name: Candidates
+  static:
+    name: Style and analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: mbstring, intl, gd, xml, dom, json, fileinfo, curl, zip, iconv, simplexml
+          coverage: none
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v5
+      # The project's script compares two commits, so it gets one with nothing but the change.
+      - name: The project's conventions
+        run: |
+          git fetch -q --depth=1 origin "$BASE"
+          git worktree add -q --detach "$RUNNER_TEMP/change" "$BASE"
+          cp js/admin.js "$RUNNER_TEMP/change/js/admin.js"
+          cp "$LINK_TEST" "$RUNNER_TEMP/change/$LINK_TEST"
+          cd "$RUNNER_TEMP/change"
+          git add -A && git -c user.name=check -c user.email=check@localhost commit -q -m "Only the change"
+          git show --stat --format=%s HEAD
+          php .ai/bin/check-conventions.php "$BASE" --head HEAD
+      - name: Composer install
+        if: success() || failure()
+        run: COMPOSER_PROCESS_TIMEOUT=600 composer install --ansi --prefer-dist --no-interaction --no-progress
+      - name: PHP CS Fixer
+        if: success() || failure()
+        run: ./vendor/bin/php-cs-fixer fix --dry-run --diff --path-mode=intersection "$LINK_TEST"
+      - name: PHPStan
+        if: success() || failure()
+        run: ./vendor/bin/phpstan analyse -c phpstan.neon.dist --no-progress --memory-limit=-1 "$LINK_TEST"
+
+  # A quick check without PrestaShop: the real links and scripts on a small page.
+  stand-in:
+    name: Stand-in shop
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -71,14 +119,11 @@ jobs:
           mkdir -p ../playwright && cd ../playwright && npm init -y > /dev/null
           npm install --no-audit --no-fund playwright@1.65.2
           npx playwright install --with-deps chromium firefox webkit
-      - name: Unchanged code
-        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8701 none
-      - name: Only js/admin.js changed
+      - name: Three languages
+        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/three" 8701 change
+      - name: One language
         if: success() || failure()
-        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8702 script
-      - name: Links in the templates changed (for comparison)
-        if: success() || failure()
-        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/candidates" 8703 templates || true
+        run: bash .language-check/stand-in-check.sh "$PWD" "$RUNNER_TEMP/one" 8702 change single
 
   browsers:
     name: Browsers
@@ -130,7 +175,7 @@ jobs:
         run: |
           export BO_EMAIL="$(docker compose exec -T prestashop-git printenv ADMIN_MAIL)"
           export BO_PASSWORD="$(docker compose exec -T prestashop-git printenv ADMIN_PASSWD)"
-          BROWSERS=chromium timeout 300 node .language-check/check.js before single
+          BROWSERS=chromium timeout 300 node .language-check/check.js after single
 
       - name: Three languages
         if: success() || failure()
@@ -141,7 +186,7 @@ jobs:
         run: |
           export BO_EMAIL="$(docker compose exec -T prestashop-git printenv ADMIN_MAIL)"
           export BO_PASSWORD="$(docker compose exec -T prestashop-git printenv ADMIN_PASSWD)"
-          timeout 900 node .language-check/check.js before
+          timeout 900 node .language-check/check.js after
 
       - name: What the shop logged
         if: failure()

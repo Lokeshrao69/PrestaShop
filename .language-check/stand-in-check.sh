@@ -1,9 +1,9 @@
 #!/bin/bash
 # Tries one candidate for the change on the stand-in shop.
 #
-#   bash stand-in-check.sh <PrestaShop folder> <work folder> <port> none|templates|script|both [single]
+#   bash stand-in-check.sh <PrestaShop folder> <work folder> <port> none|templates|script|both|change [single]
 #
-# "none" is the unchanged code. PLAYWRIGHT and BROWSERS are passed on to check.js.
+# "none" is the unchanged code, "change" is a PrestaShop folder that already has the change. PLAYWRIGHT and BROWSERS are passed on to check.js.
 here="$(cd "$(dirname "$0")" && pwd)"
 from="$1"; work="$2"; port="$3"; candidate="$4"; single="$5"
 variant=after; [ "$candidate" = none ] && variant=before
