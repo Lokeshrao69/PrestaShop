@@ -19,7 +19,7 @@ const playwright = require(process.env.PLAYWRIGHT || 'playwright');
 const VARIANT = process.argv[2];
 const SINGLE = process.argv[3] === 'single';
 const NAME = SINGLE ? `${VARIANT}-single` : VARIANT;
-const URL_BO = process.env.URL_BO || 'http://localhost:8001/admin-dev/';
+const URL_BO = process.env.URL_BO || 'https://localhost:8002/admin-dev/';
 const BROWSERS = (process.env.BROWSERS || 'chromium,firefox,webkit').split(',');
 const OUT = process.env.OUT || '.';
 
@@ -250,7 +250,8 @@ async function checkSave(page, place, note) {
 
 async function checkBrowser(name, results) {
   const browser = await playwright[name].launch();
-  const login = await browser.newContext();
+  // The test shop makes its own certificate.
+  const login = await browser.newContext({ignoreHTTPSErrors: true});
   const page = await login.newPage();
   await page.goto(URL_BO, {waitUntil: 'load', timeout: 60000});
   await page.locator('#email').fill(process.env.BO_EMAIL);
@@ -265,7 +266,7 @@ async function checkBrowser(name, results) {
 
   for (const strict of [false, true]) {
     const mode = strict ? 'strict policy' : 'no policy';
-    const context = await browser.newContext({storageState, viewport: {width: 1400, height: 900}});
+    const context = await browser.newContext({storageState, ignoreHTTPSErrors: true, viewport: {width: 1400, height: 900}});
     await context.addInitScript(() => {
       window.blockedByPolicy = [];
       document.addEventListener('securitypolicyviolation', e => window.blockedByPolicy.push(`${e.effectiveDirective} ${e.blockedURI}`));

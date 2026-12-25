@@ -85,18 +85,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      URL_BO: http://localhost:8001/admin-dev/
+      URL_BO: https://localhost:8002/admin-dev/
       OUT: ${{ github.workspace }}/var/language-check
       PLAYWRIGHT: ${{ github.workspace }}/../playwright/node_modules/playwright
     steps:
       - uses: actions/checkout@v5
 
+      # The project's own jobs need about two minutes for this, always with HTTPS.
       - name: Start a test shop
-        timeout-minutes: 15
+        timeout-minutes: 7
         uses: ./.github/actions/setup-env
         with:
           PHP_VERSION: '8.1'
-          ENABLE_SSL: 'false'
+          ENABLE_SSL: 'true'
           INSTALL_AUTO: 'true'
           DEV_MODE: 'false'
           DB_SERVER: 'mysql'
